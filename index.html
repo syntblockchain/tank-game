@@ -11,16 +11,54 @@
         <h1>Tank Battle</h1>
         <div class="game-info">
             <div id="ammo-display">
-                <span>Armor Piercing: <span id="ap-ammo">10</span></span>
-                <span>High Explosive: <span id="he-ammo">5</span></span>
+                <span>AP: <span id="ap-ammo">10</span></span>
+                <span>HE: <span id="he-ammo">5</span></span>
             </div>
+            <div id="room-badge" class="hidden">Room: <span id="hud-room-code">----</span> (<span id="hud-player-count">1</span>/4)</div>
             <div id="health-display">Health: <span id="health">100</span></div>
         </div>
-        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        <div class="canvas-wrapper">
+            <canvas id="gameCanvas" width="800" height="600"></canvas>
+            <div id="lobby-overlay" class="lobby-overlay">
+                <div class="lobby-box">
+                    <h2>MULTIPLAYER &amp; SOLO</h2>
+                    <div class="lobby-field">
+                        <label for="player-name">Your Name:</label>
+                        <input id="player-name" type="text" maxlength="14" placeholder="Tanker" value="Tanker">
+                    </div>
+
+                    <div id="lobby-menu" class="lobby-section">
+                        <button id="btn-solo" class="btn btn-primary">Play Solo</button>
+                        <button id="btn-host" class="btn btn-secondary">Create Room (Host)</button>
+                        <div class="join-row">
+                            <input id="join-code" type="text" maxlength="4" placeholder="CODE">
+                            <button id="btn-join" class="btn btn-secondary">Join Room</button>
+                        </div>
+                    </div>
+
+                    <div id="lobby-room" class="lobby-section hidden">
+                        <div class="room-header">
+                            <span>Room Code: <strong id="room-code-display">----</strong></span>
+                            <button id="btn-copy-link" class="btn btn-small">Copy Invite Link</button>
+                        </div>
+                        <div id="lobby-status" class="lobby-status">Waiting for players...</div>
+                        <ul id="player-list" class="player-list"></ul>
+                        <div class="room-actions">
+                            <button id="btn-start-match" class="btn btn-primary hidden">Start Match</button>
+                            <button id="btn-leave-room" class="btn btn-danger">Leave</button>
+                        </div>
+                    </div>
+
+                    <div id="lobby-error" class="lobby-error hidden"></div>
+                </div>
+            </div>
+        </div>
         <div class="controls-info">
             <p>WASD: Move | Mouse: Aim | Left Click: Fire AP | Right Click: Fire HE</p>
         </div>
     </div>
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <script src="net.js"></script>
     <script src="index.js"></script>
 </body>
 </html>
