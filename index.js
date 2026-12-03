@@ -44,21 +44,37 @@ let gameState = {
     level: 1
 };
 
-// Player state
-let player = {
-    x: GAME_WIDTH / 2,
-    y: GAME_HEIGHT / 2,
-    width: 32,
-    height: 32,
-    angle: 0,
-    speed: TANK_SPEED,
-    health: 100,
-    ammo: {
-        [AMMO_TYPES.ARMOR_PIERCING]: 10,
-        [AMMO_TYPES.HIGH_EXPLOSIVE]: 5
-    },
-    currentAmmoType: AMMO_TYPES.ARMOR_PIERCING
-};
+// Multiplayer state
+let netMode = 'solo'; // 'solo' | 'host' | 'client'
+let localPlayerId = 'p1';
+let players = {};
+let netTickCounter = 0;
+
+function createPlayerObj(id, name, color, x, y) {
+    return {
+        id,
+        name: name || 'Tanker',
+        color: color || '#4caf50',
+        x: x ?? GAME_WIDTH / 2,
+        y: y ?? GAME_HEIGHT / 2,
+        width: 32,
+        height: 32,
+        angle: 0,
+        speed: TANK_SPEED,
+        health: 100,
+        ammo: {
+            [AMMO_TYPES.ARMOR_PIERCING]: 10,
+            [AMMO_TYPES.HIGH_EXPLOSIVE]: 5
+        },
+        currentAmmoType: AMMO_TYPES.ARMOR_PIERCING,
+        keys: { w: false, a: false, s: false, d: false },
+        alive: true,
+        respawnAt: 0
+    };
+}
+
+// Player state (points to local player)
+let player = createPlayerObj('p1', 'Tanker', '#4caf50');
 
 // Input state
 let keys = {
@@ -113,17 +129,218 @@ function playSound(sound) {
 
 // Initialize the game
 function init() {
-    // Generate map
-    generateMap();
-
-    // Create turrets based on the current level (2 + level)
-    createTurrets(2 + gameState.level);
-
     // Set up event listeners
     setupEventListeners();
+    setupLobby();
+}
 
-    // Start game directly (asset loading removed as it's not used)
-    startGame();
+function setupLobby() {
+    const overlay = document.getElementById('lobby-overlay');
+    const menuSection = document.getElementById('lobby-menu');
+    const roomSection = document.getElementById('lobby-room');
+    const errorBox = document.getElementById('lobby-error');
+    const nameInput = document.getElementById('player-name');
+    const joinCodeInput = document.getElementById('join-code');
+    const roomCodeDisplay = document.getElementById('room-code-display');
+    const lobbyStatus = document.getElementById('lobby-status');
+    const playerListEl = document.getElementById('player-list');
+    const btnStartMatch = document.getElementById('btn-start-match');
+    const roomBadge = document.getElementById('room-badge');
+    const hudRoomCode = document.getElementById('hud-room-code');
+    const hudPlayerCount = document.getElementById('hud-player-count');
+
+    function showError(msg) {
+        errorBox.textContent = msg;
+        errorBox.classList.remove('hidden');
+    }
+    function clearError() {
+        errorBox.classList.add('hidden');
+    }
+    function updatePlayerListUI() {
+        playerListEl.innerHTML = '';
+        const list = Object.values(players);
+        for (const p of list) {
+            const li = document.createElement('li');
+            const dot = document.createElement('span');
+            dot.className = 'player-dot';
+            dot.style.backgroundColor = p.color;
+            li.appendChild(dot);
+            li.appendChild(document.createTextNode(p.name + (p.id === localPlayerId ? ' (You)' : '')));
+            playerListEl.appendChild(li);
+        }
+        hudPlayerCount.textContent = String(list.length);
+    }
+
+    // Check ?room=CODE in URL
+    const params = new URLSearchParams(window.location.search);
+    const urlRoom = params.get('room');
+    if (urlRoom) {
+        joinCodeInput.value = urlRoom.toUpperCase().slice(0, 4);
+    }
+
+    document.getElementById('btn-solo').addEventListener('click', () => {
+        clearError();
+        netMode = 'solo';
+        localPlayerId = 'p1';
+        const name = nameInput.value.trim() || 'Tanker';
+        players = { p1: createPlayerObj('p1', name, '#4caf50') };
+        player = players.p1;
+        generateMap();
+        createTurrets(2 + gameState.level);
+        overlay.classList.add('hidden');
+        roomBadge.classList.add('hidden');
+        startGame();
+    });
+
+    document.getElementById('btn-host').addEventListener('click', () => {
+        clearError();
+        netMode = 'host';
+        localPlayerId = 'p1';
+        const name = nameInput.value.trim() || 'Host';
+        players = { p1: createPlayerObj('p1', name, window.PLAYER_COLORS[0]) };
+        player = players.p1;
+        generateMap();
+        createTurrets(2 + gameState.level);
+
+        menuSection.classList.add('hidden');
+        roomSection.classList.remove('hidden');
+        btnStartMatch.classList.remove('hidden');
+        lobbyStatus.textContent = 'Creating room...';
+
+        window.TankNet.hostRoom(name, {
+            onOpen(code) {
+                roomCodeDisplay.textContent = code;
+                hudRoomCode.textContent = code;
+                roomBadge.classList.remove('hidden');
+                lobbyStatus.textContent = 'Share the room code or link with up to 3 friends!';
+                updatePlayerListUI();
+            },
+            onPlayerJoin({ id, name: pName, color, conn }) {
+                const offset = (Object.keys(players).length) * 48;
+                players[id] = createPlayerObj(id, pName, color, GAME_WIDTH / 2 + offset, GAME_HEIGHT / 2);
+                updatePlayerListUI();
+                window.TankNet.sendTo(conn, {
+                    type: 'welcome',
+                    playerId: id,
+                    terrain: map.terrain,
+                    players
+                });
+                if (gameState.running) {
+                    window.TankNet.sendTo(conn, {
+                        type: 'start',
+                        terrain: map.terrain,
+                        players
+                    });
+                }
+            },
+            onPlayerInput(id, input) {
+                const p = players[id];
+                if (!p || !input) return;
+                p.keys = input.keys || p.keys;
+                if (typeof input.angle === 'number') p.angle = input.angle;
+                if (input.fireAP) fireBulletForPlayer(p, AMMO_TYPES.ARMOR_PIERCING);
+                if (input.fireHE) fireBulletForPlayer(p, AMMO_TYPES.HIGH_EXPLOSIVE);
+            },
+            onPlayerLeave(id) {
+                delete players[id];
+                updatePlayerListUI();
+            },
+            onError(msg) {
+                showError(msg);
+            }
+        });
+    });
+
+    document.getElementById('btn-join').addEventListener('click', () => {
+        clearError();
+        const code = joinCodeInput.value.trim().toUpperCase();
+        if (code.length !== 4) {
+            showError('Please enter a 4-character room code.');
+            return;
+        }
+        netMode = 'client';
+        const name = nameInput.value.trim() || 'Player';
+        menuSection.classList.add('hidden');
+        roomSection.classList.remove('hidden');
+        btnStartMatch.classList.add('hidden');
+        roomCodeDisplay.textContent = code;
+        lobbyStatus.textContent = 'Connecting to host...';
+
+        window.TankNet.joinRoom(code, name, {
+            onWelcome(data) {
+                localPlayerId = data.playerId;
+                map.terrain = data.terrain;
+                players = data.players;
+                player = players[localPlayerId];
+                hudRoomCode.textContent = code;
+                roomBadge.classList.remove('hidden');
+                lobbyStatus.textContent = 'Connected! Waiting for host to start...';
+                updatePlayerListUI();
+            },
+            onStart(data) {
+                if (data.terrain) map.terrain = data.terrain;
+                if (data.players) players = data.players;
+                player = players[localPlayerId] || player;
+                overlay.classList.add('hidden');
+                if (!gameState.running) {
+                    startGame();
+                }
+            },
+            onState(state) {
+                if (!state) return;
+                players = state.players;
+                if (players[localPlayerId]) {
+                    player = players[localPlayerId];
+                }
+                bullets = state.bullets;
+                turrets = state.turrets;
+                enemyTanks = state.enemyTanks;
+                powerups = state.powerups;
+                particles = state.particles;
+                gameState = state.gameState;
+                hudPlayerCount.textContent = String(Object.keys(players).length);
+                updateHealthDisplay();
+                updateAmmoDisplay();
+            },
+            onHostDisconnect() {
+                showError('Host disconnected.');
+                overlay.classList.remove('hidden');
+                gameState.running = false;
+            },
+            onError(msg) {
+                showError(msg);
+            }
+        });
+    });
+
+    btnStartMatch.addEventListener('click', () => {
+        overlay.classList.add('hidden');
+        window.TankNet.broadcast({
+            type: 'start',
+            terrain: map.terrain,
+            players
+        });
+        startGame();
+    });
+
+    document.getElementById('btn-copy-link').addEventListener('click', () => {
+        const code = roomCodeDisplay.textContent;
+        const url = window.location.origin + window.location.pathname + '?room=' + code;
+        navigator.clipboard.writeText(url).then(() => {
+            lobbyStatus.textContent = 'Invite link copied to clipboard!';
+        }).catch(() => {
+            lobbyStatus.textContent = 'Share this link: ' + url;
+        });
+    });
+
+    document.getElementById('btn-leave-room').addEventListener('click', () => {
+        window.TankNet.disconnect();
+        netMode = 'solo';
+        roomSection.classList.add('hidden');
+        menuSection.classList.remove('hidden');
+        roomBadge.classList.add('hidden');
+        clearError();
+    });
 }
 
 // Asset loading functions removed as they are not used
@@ -302,18 +519,25 @@ function setupEventListeners() {
 
     canvas.addEventListener('mousedown', (e) => {
         e.preventDefault();
+        if (!gameState.running || gameState.gameOver) return;
+
+        if (netMode === 'client') {
+            window.TankNet.sendInput({
+                keys,
+                angle: player.angle,
+                fireAP: e.button === 0,
+                fireHE: e.button === 2
+            });
+            return;
+        }
 
         // Left click - fire armor piercing
-        if (e.button === 0 && player.ammo[AMMO_TYPES.ARMOR_PIERCING] > 0) {
-            fireBullet(AMMO_TYPES.ARMOR_PIERCING);
-            player.ammo[AMMO_TYPES.ARMOR_PIERCING]--;
-            updateAmmoDisplay();
+        if (e.button === 0) {
+            fireBulletForPlayer(player, AMMO_TYPES.ARMOR_PIERCING);
         }
         // Right click - fire high explosive
-        else if (e.button === 2 && player.ammo[AMMO_TYPES.HIGH_EXPLOSIVE] > 0) {
-            fireBullet(AMMO_TYPES.HIGH_EXPLOSIVE);
-            player.ammo[AMMO_TYPES.HIGH_EXPLOSIVE]--;
-            updateAmmoDisplay();
+        else if (e.button === 2) {
+            fireBulletForPlayer(player, AMMO_TYPES.HIGH_EXPLOSIVE);
         }
     });
 
@@ -403,8 +627,34 @@ function startGame() {
 function gameLoop() {
     if (!gameState.running) return;
 
-    update();
-    render();
+    netTickCounter++;
+    if (netMode === 'client') {
+        if (netTickCounter % 2 === 0) {
+            window.TankNet.sendInput({ keys, angle: player.angle });
+        }
+        updateCamera();
+        render();
+    } else {
+        if (player) {
+            player.keys = keys;
+        }
+        update();
+        render();
+        if (netMode === 'host' && netTickCounter % 2 === 0) {
+            window.TankNet.broadcast({
+                type: 'state',
+                state: {
+                    players,
+                    bullets,
+                    turrets,
+                    enemyTanks,
+                    powerups,
+                    particles,
+                    gameState
+                }
+            });
+        }
+    }
 
     requestAnimationFrame(gameLoop);
 }
@@ -540,42 +790,61 @@ function updateEnemyTanks() {
 
 // Update player position based on keyboard input
 function updatePlayerPosition() {
-    let dx = 0;
-    let dy = 0;
+    const list = Object.keys(players).length > 0 ? Object.values(players) : [player];
+    const now = Date.now();
 
-    if (keys.w) dy -= player.speed;
-    if (keys.s) dy += player.speed;
-    if (keys.a) dx -= player.speed;
-    if (keys.d) dx += player.speed;
-
-    // Normalize diagonal movement
-    if (dx !== 0 && dy !== 0) {
-        const factor = 1 / Math.sqrt(2);
-        dx *= factor;
-        dy *= factor;
-    }
-
-    // Calculate new position
-    let newX = player.x + dx;
-    let newY = player.y + dy;
-
-    // Check terrain collision
-    const tileX = Math.floor(newX / map.tileSize);
-    const tileY = Math.floor(newY / map.tileSize);
-
-    // Keep player within game bounds
-    newX = Math.max(player.width / 2, Math.min(GAME_WIDTH - player.width / 2, newX));
-    newY = Math.max(player.height / 2, Math.min(GAME_HEIGHT - player.height / 2, newY));
-
-    // Check if new position is in water (can't move into water)
-    if (tileX >= 0 && tileX < map.width && tileY >= 0 && tileY < map.height) {
-        if (map.terrain[tileY][tileX] !== TERRAIN_TYPES.WATER) {
-            player.x = newX;
-            player.y = newY;
+    for (const p of list) {
+        if (!p) continue;
+        if (!p.alive) {
+            if (p.respawnAt && now >= p.respawnAt) {
+                p.alive = true;
+                p.health = 100;
+                p.x = GAME_WIDTH / 2;
+                p.y = GAME_HEIGHT / 2;
+                p.respawnAt = 0;
+                if (p.id === localPlayerId) updateHealthDisplay();
+            }
+            continue;
         }
-    } else {
-        player.x = newX;
-        player.y = newY;
+
+        const pKeys = p.keys || keys;
+        let dx = 0;
+        let dy = 0;
+
+        if (pKeys.w) dy -= p.speed;
+        if (pKeys.s) dy += p.speed;
+        if (pKeys.a) dx -= p.speed;
+        if (pKeys.d) dx += p.speed;
+
+        // Normalize diagonal movement
+        if (dx !== 0 && dy !== 0) {
+            const factor = 1 / Math.sqrt(2);
+            dx *= factor;
+            dy *= factor;
+        }
+
+        // Calculate new position
+        let newX = p.x + dx;
+        let newY = p.y + dy;
+
+        // Check terrain collision
+        const tileX = Math.floor(newX / map.tileSize);
+        const tileY = Math.floor(newY / map.tileSize);
+
+        // Keep player within game bounds
+        newX = Math.max(p.width / 2, Math.min(GAME_WIDTH - p.width / 2, newX));
+        newY = Math.max(p.height / 2, Math.min(GAME_HEIGHT - p.height / 2, newY));
+
+        // Check if new position is in water (can't move into water)
+        if (tileX >= 0 && tileX < map.width && tileY >= 0 && tileY < map.height) {
+            if (map.terrain[tileY][tileX] !== TERRAIN_TYPES.WATER) {
+                p.x = newX;
+                p.y = newY;
+            }
+        } else {
+            p.x = newX;
+            p.y = newY;
+        }
     }
 }
 
@@ -1048,23 +1317,31 @@ function renderTerrain() {
 
 // Render the player tank
 function renderPlayer() {
-    ctx.save();
+    const list = Object.keys(players).length > 0 ? Object.values(players) : [player];
+    for (const p of list) {
+        if (!p || !p.alive) continue;
+        ctx.save();
+        ctx.translate(p.x, p.y);
 
-    // Translate to player position
-    ctx.translate(player.x, player.y);
+        // Draw tank body
+        ctx.fillStyle = p.color || '#5a7';
+        ctx.fillRect(-p.width / 2, -p.height / 2, p.width, p.height);
 
-    // Draw tank body (rotated based on movement direction)
-    ctx.fillStyle = '#5a7';
-    ctx.fillRect(-player.width / 2, -player.height / 2, player.width, player.height);
+        // Draw name tag
+        ctx.fillStyle = '#fff';
+        ctx.font = '11px Courier New';
+        ctx.textAlign = 'center';
+        ctx.fillText(p.name || 'Tanker', 0, -p.height / 2 - 6);
 
-    // Rotate to aim direction
-    ctx.rotate(player.angle);
+        // Rotate to aim direction
+        ctx.rotate(p.angle);
 
-    // Draw tank turret
-    ctx.fillStyle = '#385';
-    ctx.fillRect(0, -5, 25, 10);
+        // Draw tank turret
+        ctx.fillStyle = '#222';
+        ctx.fillRect(0, -5, 25, 10);
 
-    ctx.restore();
+        ctx.restore();
+    }
 }
 
 // Render turrets
